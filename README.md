@@ -1,5 +1,7 @@
 # MR Multiplayer Tabletop on Edgegap
 
+![Add game servers to Unity's MR Multiplayer Tabletop template with Edgegap](docs/images/card.jpg)
+
 Unity's **Mixed Reality Multiplayer Tabletop** template (chess, slingshot and sandbox games for Meta Quest and other OpenXR headsets), with every table running on an authoritative **dedicated server on [Edgegap](https://edgegap.com)**, close to its players.
 
 - **Create Room** starts a new table server through the **Edgegap Matchmaker**.
