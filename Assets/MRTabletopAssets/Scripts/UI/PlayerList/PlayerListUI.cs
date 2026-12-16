@@ -1,3 +1,4 @@
+// Modified by Edgegap: player count works on the dedicated server (marked "Edgegap:").
 using System.Collections.Generic;
 using TMPro;
 using XRMultiplayer;
@@ -98,9 +99,13 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
             {
                 m_PlayerDictionary.Remove(slotToRemove);
                 Destroy(slotToRemove.gameObject);
-                m_PlayerCountText.text = $"{m_PlayerDictionary.Keys.Count}/{XRINetworkGameManager.Instance.lobbyManager.connectedLobby.MaxPlayers}";
+                m_PlayerCountText.text = $"{m_PlayerDictionary.Keys.Count}/{MaxPlayersAtTable()}";
             }
         }
+
+        // Edgegap: the dedicated server has no connected lobby of its own.
+        static int MaxPlayersAtTable() =>
+            XRINetworkGameManager.Instance.lobbyManager.connectedLobby?.MaxPlayers ?? XRINetworkGameManager.maxPlayers;
 
         void SetupPlayerSlotUI(ulong playerId)
         {
@@ -119,7 +124,7 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
                     }
                     slot.playerIconImage.color = player.playerColor;
 
-                    m_PlayerCountText.text = $"{m_PlayerDictionary.Keys.Count}/{XRINetworkGameManager.Instance.lobbyManager.connectedLobby.MaxPlayers}";
+                    m_PlayerCountText.text = $"{m_PlayerDictionary.Keys.Count}/{MaxPlayersAtTable()}";
                 }
             }
             else

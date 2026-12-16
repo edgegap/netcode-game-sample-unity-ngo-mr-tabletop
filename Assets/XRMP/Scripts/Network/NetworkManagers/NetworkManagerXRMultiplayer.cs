@@ -1,3 +1,4 @@
+// Modified by Edgegap: also runs NetworkManager's own Awake (marked "Edgegap:").
 using Unity.Netcode;
 using UnityEngine;
 
@@ -28,6 +29,12 @@ namespace XRMultiplayer
             RunInBackground = m_RunInBackground;
             NetworkConfig = m_NetworkConfig;
             Utils.s_LogLevel = LogLevel;
+
+            // Edgegap: this Awake hides NetworkManager's own private Awake, which NGO 2.13 needs (it creates the
+            // logger StartClient/StartServer use, and initializes the network prefabs). Run it explicitly.
+            typeof(NetworkManager)
+                .GetMethod("Awake", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.Invoke(this, null);
         }
     }
 

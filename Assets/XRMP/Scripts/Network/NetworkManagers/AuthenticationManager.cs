@@ -1,8 +1,6 @@
 using System;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using Unity.Services.Authentication;
-using Unity.Services.Core;
 using UnityEngine;
 
 #if HAS_MPPM
@@ -58,77 +56,48 @@ namespace XRMultiplayer
         XRUIInputModule m_InputModule;
 #endif
 
+        // Edgegap: Unity Authentication (UGS) removed. Players get a local, stable ID instead: it identifies them
+        // to the Edgegap Server Browser (seat reservations) and to the table server (connection payload).
+        static bool s_Authenticated;
+        const string k_PlayerIdPrefsKey = "edgegap_player_id";
+
         /// <summary>
-        /// Simple Authentication function. This uses bare bones authentication and anonymous sign in.
+        /// Creates (once) and loads this player's ID. Editor clones and builds started with PlayerArg:&lt;name&gt;
+        /// get their own ID, so several local players can join the same table.
         /// </summary>
-        /// <returns></returns>
-        public virtual async Task<bool> Authenticate()
+        public virtual Task<bool> Authenticate()
         {
-            try
-            {
-                // Check if UGS has not been initialized yet, and initialize.
-                if (UnityServices.State == ServicesInitializationState.Uninitialized)
-                {
-                    var options = new InitializationOptions();
-                    string playerId = "Player";
-                    // Check for editor clones (MPPM or ParrelSync).
-                    // This allows for multiple instances of the editor to connect to UGS.
+            string profile = "Player";
 #if UNITY_EDITOR
-                    playerId = "Editor";
-
+            profile = "Editor";
 #if HAS_MPPM
-                    //Check for MPPM
-                    playerId += CheckMPPM();
+            profile += CheckMPPM();
 #elif HAS_PARRELSYNC
-                    // Check for ParrelSync
-                    playerId += CheckParrelSync();
+            profile += CheckParrelSync();
 #endif
 #endif
-                    // Check for command line args in builds
-                    if (!Application.isEditor && m_UseCommandLineArgs)
-                    {
-                        playerId += GetPlayerIDArg();
-                    }
-
-                    playerId = SanitizeString(playerId);
-
-                    Utils.Log($"{k_DebugPrepend}Signing in with profile {playerId}");
-                    options.SetProfile(playerId);
-
-                    // Initialize UGS using any options defined
-                    await UnityServices.InitializeAsync(options);
-                }
-
-                // If not already signed on then do so.
-                if (!AuthenticationService.Instance.IsAuthorized)
-                {
-                    // Signing in anonymously for simplicity sake.
-                    await AuthenticationService.Instance.SignInAnonymouslyAsync();
-                }
-
-                // Cache PlayerId.
-                XRINetworkGameManager.AuthenicationId = AuthenticationService.Instance.PlayerId;
-                return UnityServices.State == ServicesInitializationState.Initialized;
-            }
-            catch (System.Exception e)
+            if (!Application.isEditor && m_UseCommandLineArgs)
             {
-                Utils.Log($"{k_DebugPrepend}Error during authentication: {e}");
-                return false;
+                profile += GetPlayerIDArg();
             }
+            profile = SanitizeString(profile);
+
+            string key = $"{k_PlayerIdPrefsKey}_{profile}";
+            string id = PlayerPrefs.GetString(key, "");
+            if (string.IsNullOrEmpty(id))
+            {
+                id = $"{profile}-{Guid.NewGuid():N}".ToLowerInvariant();
+                PlayerPrefs.SetString(key, id);
+                PlayerPrefs.Save();
+            }
+
+            XRINetworkGameManager.AuthenicationId = id;
+            s_Authenticated = true;
+            Utils.Log($"{k_DebugPrepend}Player ID {id}");
+            return Task.FromResult(true);
         }
 
-        public static bool IsAuthenticated()
-        {
-            try
-            {
-                return AuthenticationService.Instance.IsSignedIn;
-            }
-            catch (Exception e)
-            {
-                Utils.Log($"{k_DebugPrepend}Checking for AuthenticationService.Instance before initialized.{e}");
-                return false;
-            }
-        }
+        public static bool IsAuthenticated() => s_Authenticated;
 
         static string GetPlayerIDArg()
         {

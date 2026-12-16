@@ -1,3 +1,4 @@
+// Modified by Edgegap: room options shown to every player (marked "Edgegap:").
 using UnityEditor;
 using UnityEngine.Audio;
 using TMPro;
@@ -188,8 +189,10 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
 
             if (connected)
             {
-                m_HostRoomPanel.SetActive(NetworkManager.Singleton.IsServer);
-                m_ClientRoomPanel.SetActive(!NetworkManager.Singleton.IsServer);
+                // Edgegap: the table runs on a dedicated server, so no player is the host. Every player at the
+                // table gets the room options (rename, private); the server applies them.
+                m_HostRoomPanel.SetActive(true);
+                m_ClientRoomPanel.SetActive(false);
                 UpdateRoomName(XRINetworkGameManager.ConnectedRoomName.Value);
                 m_MutedIcon.enabled = false;
                 m_MicOnIcon.enabled = true;

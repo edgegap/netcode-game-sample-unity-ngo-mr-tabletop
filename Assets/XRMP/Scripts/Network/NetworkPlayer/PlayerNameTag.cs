@@ -1,3 +1,4 @@
+// Modified by Edgegap: OnDestroy before Setup (marked "Edgegap:").
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -63,6 +64,9 @@ namespace XRMultiplayer
 
         private void OnDestroy()
         {
+            // Edgegap: the tag can be destroyed before Setup ran (always on the dedicated server).
+            if (m_Player == null)
+                return;
             m_Player.onColorUpdated -= UpdateColor;
             m_Player.onNameUpdated -= UpdateName;
             m_Player.selfMuted.OnValueChanged -= UpdateSelfMutedState;

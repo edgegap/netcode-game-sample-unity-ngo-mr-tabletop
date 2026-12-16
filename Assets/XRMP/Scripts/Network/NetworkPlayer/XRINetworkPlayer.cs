@@ -1,7 +1,7 @@
+// Modified by Edgegap: Vivox voice chat removed (marked "Edgegap:").
 using System;
 using Unity.Collections;
 using Unity.Netcode;
-using Unity.Services.Vivox;
 using Unity.XR.CoreUtils;
 using Unity.XR.CoreUtils.Bindings.Variables;
 using UnityEngine;
@@ -142,10 +142,6 @@ namespace XRMultiplayer
         /// </summary>
         protected VoiceChatManager m_VoiceChat;
 
-        /// <summary>
-        /// Reference to the VivoxParticipant.
-        /// </summary>
-        protected VivoxParticipant m_VivoxParticipant;
 
         /// <summary>
         /// Time to update the voice position.
@@ -409,30 +405,10 @@ namespace XRMultiplayer
         }
 
         /// <summary>
-        /// Called when new players connect to the game and set their initial <see cref="m_PlayerVoiceId"/>
-        /// and when <see cref="VoiceChatManager.OnParticipantAdded(VivoxParticipant)"/> is called for existing players.
+        /// Edgegap: Vivox voice chat removed from this sample; voice amplitude stays at zero.
         /// </summary>
         public void SetupVoicePlayer()
         {
-            m_VivoxParticipant = m_VoiceChat.GetVivoxParticipantById(playerVoiceId);
-            if (m_VivoxParticipant != null)
-            {
-                m_VivoxParticipant.ParticipantAudioEnergyChanged += ParticipantAudioEnergyChanged;
-                m_PlayerNameTag.PlayerConnectedToVoice();
-            }
-            else
-            {
-                Utils.Log($"No Participant with id: {playerVoiceId}", 1);
-            }
-
-            if (!VoiceChatManager.m_PlayersDictionary.ContainsKey(playerVoiceId))
-            {
-                VoiceChatManager.AddNewVivoxPlayer(playerVoiceId, this);
-            }
-        }
-        private void ParticipantAudioEnergyChanged()
-        {
-            UpdatePlayerVoiceEnergy((float)m_VivoxParticipant.AudioEnergy);
         }
 
         public void SetVoiceId(string voiceId)
@@ -451,14 +427,8 @@ namespace XRMultiplayer
         /// </summary>
         public void ToggleSquelch()
         {
-            if (m_VivoxParticipant != null)
-            {
-                squelched.Value = !squelched.Value;
-                if (squelched.Value)
-                    m_VivoxParticipant.MutePlayerLocally();
-                else
-                    m_VivoxParticipant.UnmutePlayerLocally();
-            }
+            // Edgegap: no voice chat in this sample, the squelch state is kept for the UI.
+            squelched.Value = !squelched.Value;
         }
     }
 }

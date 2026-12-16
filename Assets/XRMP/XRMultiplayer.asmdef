@@ -4,20 +4,18 @@
     "references": [
         "Unity.Netcode.Runtime",
         "Unity.Collections",
-        "Unity.Services.Core",
-        "Unity.Services.Authentication",
         "Unity.XR.Management",
         "Unity.XR.Hands",
         "Unity.XR.Interaction.Toolkit",
         "Unity.XR.Interaction.Toolkit.Samples.StarterAssets",
         "Unity.XR.CoreUtils",
         "Unity.InputSystem",
-        "Unity.Services.Vivox",
         "Unity.Mathematics",
         "Unity.TextMeshPro",
         "ParrelSync",
-        "Unity.Services.Multiplayer",
-        "Unity.Multiplayer.Playmode"
+        "Unity.Multiplayer.Playmode",
+        "Edgegap.MRTabletop",
+        "Unity.Networking.Transport"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

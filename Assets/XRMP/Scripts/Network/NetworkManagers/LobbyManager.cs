@@ -1,54 +1,68 @@
-using System.Collections;
-using System.Collections.Generic;
-using Unity.Services.Lobbies.Models;
-using Unity.Services.Lobbies;
-using UnityEngine;
-using System.Threading.Tasks;
+// Edgegap: rewritten. Unity Lobby + Relay are replaced by Edgegap services, with the same public methods so
+// the template's UI keeps working:
+// - A new table (Create Room, or Quick Join when no public table has a free seat) asks the Edgegap Matchmaker
+//   for a dedicated server ("new-table" profile). The creator's room name, privacy and player limit are sent to
+//   that server when connecting; the server then lists itself in the Edgegap Server Browser.
+// - The room list, Join by room code and Quick Join read the Edgegap Server Browser, reserve a seat, and
+//   connect straight to the table's server (no relay, no host).
 using System;
-using Unity.Services.Relay;
-using Unity.Netcode.Transports.UTP;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Edgegap.MRTabletop;
 using Unity.XR.CoreUtils.Bindings.Variables;
-using Unity.Services.Authentication;
-using UnityEngine.SceneManagement;
+using UnityEngine;
 
 namespace XRMultiplayer
 {
     /// <summary>
-    /// This class manages the relationship between Lobby, Relay, and Unity Transport.
+    /// A table: one Edgegap dedicated server. Replaces Unity Lobby's <c>Lobby</c> in the template.
+    /// </summary>
+    public class RoomInfo
+    {
+        /// <summary>Edgegap deployment (request) ID of the table's server.</summary>
+        public string Id;
+        public string Name;
+        /// <summary>Code other players type to join (also works for private tables).</summary>
+        public string LobbyCode;
+        public bool IsPrivate;
+        public int MaxPlayers;
+        public int PlayerCount;
+        /// <summary>Seats nobody holds or reserved.</summary>
+        public int AvailableSlots;
+        /// <summary>City of the server.</summary>
+        public string Region;
+        public string Version;
+        /// <summary>Server public IP and external UDP port.</summary>
+        public string Address;
+        public ushort Port;
+        /// <summary>True when this client asked for the table: its settings go to the server on connect.</summary>
+        public bool IsNewTable;
+    }
+
+    /// <summary>
+    /// Finds, creates and joins tables with the Edgegap Matchmaker and Server Browser.
     /// </summary>
     public class LobbyManager : MonoBehaviour
     {
-        // Constants for Lobby Data.
-        public const string k_JoinCodeKeyIdentifier = "j";
+        // Kept for compatibility with code that read Unity Lobby data keys.
         public const string k_RegionKeyIdentifier = "r";
-        public const string k_BuildIdKeyIdentifier = "b";
-        public const string k_SceneKeyIdentifier = "s";
-        public const string k_EditorKeyIdentifier = "e";
 
-        static bool s_HideEditorInLobbies;
-
-        [Tooltip("This will prevent joining into rooms that are being hosted in different scenes.\nThis should almost always be false.")]
+        [Tooltip("Not used with Edgegap: every client only lists tables of its own build version.")]
         public bool allowDifferentScenes = false;
 
-        [Tooltip("This will hide editor created rooms from external builds.\nNOTE: This will not hide editor created rooms from other editors.")]
+        [Tooltip("Not used with Edgegap.")]
         public bool hideEditorFromLobby = false;
 
         // Action that gets invoked when you fail to connect to a lobby. Primarily used for noting failure messages.
         public Action<string> OnLobbyFailed;
 
-        // The current connected lobby.
-        public Lobby connectedLobby
+        /// <summary>The table this client is joining or playing at.</summary>
+        public RoomInfo connectedLobby
         {
             get => m_ConnectedLobby;
             set => m_ConnectedLobby = value;
         }
-        Lobby m_ConnectedLobby;
-
-        // The Transport used for connection.
-        UnityTransport m_Transport;
-
-        // This routine keeps the lobby alive once joined (by default lobbies will close after 30 seconds of inactivity.
-        Coroutine m_HeartBeatRoutine;
+        RoomInfo m_ConnectedLobby;
 
         /// <summary>
         /// Subscribe to this bindable string for status updates from this class
@@ -61,437 +75,256 @@ namespace XRMultiplayer
 
         const string k_DebugPrepend = "<color=#EC0CFA>[Lobby Manager]</color> ";
 
+        static EdgegapRoomBrowser Browser => EdgegapBootstrap.RoomBrowser;
+        static EdgegapMatchmakingClient Matchmaker => EdgegapBootstrap.Matchmaker;
 
         /// <summary>
-        /// See <see cref="MonoBehaviour"/>.
+        /// Joins the fullest public table with a free seat; opens a new public table when there is none.
         /// </summary>
-        private void Awake()
+        public async Task<RoomInfo> QuickJoinLobby()
         {
-            m_Transport = FindAnyObjectByType<UnityTransport>();
-
-            if (!Application.isEditor)
-            {
-                hideEditorFromLobby = false;
-            }
-            s_HideEditorInLobbies = hideEditorFromLobby;
-        }
-
-        /// <summary>
-        /// Quick Join Function will try and find any lobbies via QuickJoinLobbyAsync().
-        /// If no lobbies are found then a new lobby is created.
-        /// </summary>
-        /// <returns></returns>
-        public async Task<Lobby> QuickJoinLobby()
-        {
-            m_Status.Value = "Checking For Existing Lobbies.";
-            Utils.Log($"{k_DebugPrepend}{m_Status.Value}");
-            Lobby lobby;
-            try
-            {
-                Utils.Log($"{k_DebugPrepend} Getting lobby via Quick Join");
-                lobby = await LobbyService.Instance.QuickJoinLobbyAsync(GetQuickJoinFilterOptions());
-                await SetupRelay(lobby);
-                ConnectedToLobby(lobby);
-
-                if (lobby != null)
-                {
-                    m_ConnectedLobby = lobby;
-                    return lobby;
-                }
-            }
-            catch
-            {
-                m_Status.Value = "No Available Lobbies. Creating New Lobby.";
-                Utils.Log($"{k_DebugPrepend}{m_Status.Value}");
-            }
-
-            // If no existing Lobbies, then create a new one.
-            lobby = await CreateLobby();
-            return lobby;
-        }
-
-        /// <summary>
-        /// Joins a lobby.
-        /// </summary>
-        /// <param name="lobby">Lobby to join.</param>
-        /// <param name="roomCode">Lobby Code to join with.</param>
-        /// <returns>Returns the Lobby.</returns>
-        public async Task<Lobby> JoinLobby(Lobby lobby = null, string roomCode = null)
-        {
-            try
-            {
-                // If Lobby is null, then get the new lobby based on room code
-                lobby = await GetLobby(lobby, roomCode);
-                await SetupRelay(lobby);
-                ConnectedToLobby(lobby);
-
-                return lobby;
-
-            }
-            catch (Exception e)
-            {
-                string failureMessage = "Failed to Join Lobby.";
-                Utils.Log($"{k_DebugPrepend}{e.Message}", 1);
-
-                if (e is LobbyServiceException)
-                {
-                    string message = e.Message.ToLower();
-
-                    if (message.Contains("Rate limit".ToLower()))
-                        failureMessage = "Rate limit exceeded. Please try again later.";
-                    else if (message.Contains("Lobby not found".ToLower()))
-                        failureMessage = "Lobby not found. Please try a new Lobby.";
-                    else
-                        failureMessage = e.Message;
-                }
-                Utils.Log($"{k_DebugPrepend}{failureMessage}\n\n{e}", 1);
-                OnLobbyFailed?.Invoke($"{failureMessage}");
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// This function will try to create a lobby and host a networked session.
-        /// </summary>
-        /// <returns></returns>
-        public async Task<Lobby> CreateLobby(string roomName = null, bool isPrivate = false, int playerCount = XRINetworkGameManager.maxPlayers)
-        {
-            try
-            {
-                m_Status.Value = "Creating Relay";
-                // Creates a new Allocation based on the defined max players above
-                var alloc = await RelayService.Instance.CreateAllocationAsync(XRINetworkGameManager.maxPlayers);
-
-                m_Status.Value = "Creating Join Code";
-                // Get a join code based on the Allocation
-                var joinCode = await RelayService.Instance.GetJoinCodeAsync(alloc.AllocationId);
-
-                // Creates Lobby Options Dictionary for other clients to find and join
-                var options = new CreateLobbyOptions
-                {
-                    // Set the Data to be used for lobby filtering
-                    Data = new Dictionary<string, DataObject>
-                    {
-                        {
-                            // Set Join Code Key
-                            k_JoinCodeKeyIdentifier, new DataObject(DataObject.VisibilityOptions.Public, joinCode)
-                        },
-                        {
-                            // Set Region Key
-                            k_RegionKeyIdentifier, new DataObject(DataObject.VisibilityOptions.Public, alloc.Region)
-                        },
-                        {
-                            // Set Build ID Key
-                            k_BuildIdKeyIdentifier, new DataObject(DataObject.VisibilityOptions.Public, Application.version, DataObject.IndexOptions.S1)
-                        },
-                        {
-                            // Set Scene Key
-                            k_SceneKeyIdentifier, new DataObject(DataObject.VisibilityOptions.Public, SceneManager.GetActiveScene().name, DataObject.IndexOptions.S2)
-                        },
-                        {
-                            // Set Editor Key
-                            k_EditorKeyIdentifier, new DataObject(DataObject.VisibilityOptions.Public, hideEditorFromLobby.ToString(), DataObject.IndexOptions.S3)
-                        },
-                    },
-                    IsPrivate = isPrivate,
-                };
-
-
-                m_Status.Value = "Creating Lobby";
-                // Creates the Lobby with the specified max players and lobby options. Currently just naming "General Lobby"
-                string lobbyName = string.IsNullOrEmpty(roomName) ? $"{XRINetworkGameManager.LocalPlayerName.Value}'s Table" : $"{roomName}";
-
-                // RATE LIMIT: 2 request per 6 seconds
-                var lobby = await LobbyService.Instance.CreateLobbyAsync(lobbyName, playerCount, options);
-                Utils.Log($"{k_DebugPrepend}Created Lobby with Join Code: {joinCode}, Region: {alloc.Region}, Build ID: {Application.version}, Scene: {SceneManager.GetActiveScene().name}, Editor: {hideEditorFromLobby}");
-
-                // Stop the heartbeat routine if one exists, and starts a new one. This keeps the lobby active for visibility
-                if (m_HeartBeatRoutine != null) StopCoroutine(m_HeartBeatRoutine);
-                m_HeartBeatRoutine = StartCoroutine(LobbyHeartbeatCoroutine(lobby.Id));
-
-                //Populate the transport data with the relay info for the host (IP, port, etc...)
-                m_Transport.SetHostRelayData(alloc.RelayServer.IpV4, (ushort)alloc.RelayServer.Port, alloc.AllocationIdBytes, alloc.Key, alloc.ConnectionData);
-                ConnectedToLobby(lobby);
-
-                return lobby;
-            }
-            catch (Exception e)
-            {
-                string failureMessage = "Failed to Create Lobby. Please try again.";
-                Utils.Log($"{k_DebugPrepend}{failureMessage}\n\n{e}", 1);
-                // Debug.LogWarning($"[XRMPT] {failureMessage}\n\n{e}");
-                OnLobbyFailed?.Invoke(failureMessage);
-                return null;
-            }
-        }
-
-        async Task SetupRelay(Lobby lobby)
-        {
-            m_Status.Value = "Connecting To Relay";
-            // Get the Join Allocation for the lobby based on the key
-            var alloc = await RelayService.Instance.JoinAllocationAsync(lobby.Data[k_JoinCodeKeyIdentifier].Value);
-            // Set the transport client data (IP, port, etc..)
-            m_Transport.SetClientRelayData
-            (
-                alloc.RelayServer.IpV4, (ushort)alloc.RelayServer.Port,
-                alloc.AllocationIdBytes, alloc.Key, alloc.ConnectionData, alloc.HostConnectionData
-            );
-            return;
-        }
-
-        QuickJoinLobbyOptions GetQuickJoinFilterOptions()
-        {
-            QuickJoinLobbyOptions options = new QuickJoinLobbyOptions();
-
-            // Create Filter Option to prevent showing any application versions that are not the same.
-            QueryFilter applicationVersionIdFilter = new QueryFilter(field: QueryFilter.FieldOptions.S1, value: Application.version, QueryFilter.OpOptions.EQ);
-
-            // Create Filter Option for different scenes.
-            QueryFilter sceneNameFilter = new QueryFilter(field: QueryFilter.FieldOptions.S2, value: SceneManager.GetActiveScene().name, QueryFilter.OpOptions.EQ);
-
-            // Create Filter Option for hiding editor created rooms from builds.
-            QueryFilter editorFilter = new QueryFilter(field: QueryFilter.FieldOptions.S3, value: hideEditorFromLobby.ToString(), QueryFilter.OpOptions.EQ);
-
-            options.Filter = new List<QueryFilter> { applicationVersionIdFilter, sceneNameFilter, editorFilter };
-
-            return options;
-        }
-
-        public async void ReconnectToLobby()
-        {
-            if (Application.isPlaying)
-            {
-                await LobbyService.Instance.ReconnectToLobbyAsync(m_ConnectedLobby.Id);
-            }
-        }
-
-        /// <summary>
-        /// This function will get a lobby based on the passed in parameters.
-        /// </summary>
-        /// <param name="lobby">Lobby to join.</param>
-        /// <param name="roomCode">Lobby Code to join with.</param>
-        /// <returns>Returns the Lobby.</returns>
-        async Task<Lobby> GetLobby(Lobby lobby = null, string roomCode = null)
-        {
-            if (roomCode != null)
-            {
-                // RATE LIMIT: 2 request per 6 seconds
-                Utils.Log($"{k_DebugPrepend} Getting lobby via Code: {roomCode}");
-                return await LobbyService.Instance.JoinLobbyByCodeAsync(roomCode);
-            }
-            else if (lobby != null)
-            {
-                // RATE LIMIT: 2 request per 6 seconds
-                Utils.Log($"{k_DebugPrepend} Getting lobby via Lobby Id: {lobby.Id}");
-                return await LobbyService.Instance.JoinLobbyByIdAsync(lobby.Id);
-            }
-            else
-            {
-                // RATE LIMIT: 1 request per 10 seconds
-                Utils.Log($"{k_DebugPrepend} Getting lobby via Quick Join");
-                return await LobbyService.Instance.QuickJoinLobbyAsync(GetQuickJoinFilterOptions());
-            }
-        }
-
-        /// <summary>
-        /// Called after setting transport data with relay allocations when either Creating a new lobby or joining an existing lobby.
-        /// </summary>
-        void ConnectedToLobby(Lobby lobby)
-        {
-            m_ConnectedLobby = lobby;
-            m_Status.Value = "Connected To Lobby";
-        }
-
-        /// <summary>
-        /// Heartbeat used to keep the lobby alive. By default the lobby will shut down after 30 seconds on inactivity.
-        /// </summary>
-        /// <param name="lobbyId">Id for the specific lobby to keep alive.</param>
-        /// <param name="waitTimeSeconds">Time to wait between pings.</param>
-        /// <returns></returns>
-        IEnumerator LobbyHeartbeatCoroutine(string lobbyId, float waitTimeSeconds = 15.0f)
-        {
-            // Setup a new wait based on wait time in seconds
-            var delay = new WaitForSecondsRealtime(waitTimeSeconds);
-
-            while (true)
-            {
-                // Continuously ping the lobby to keep it alive
-                LobbyService.Instance.SendHeartbeatPingAsync(lobbyId);
-                Utils.Log($"{k_DebugPrepend}Sending Heartbeat Ping for Lobby {lobbyId}");
-                yield return delay;
-            }
-        }
-
-        /// <summary>
-        /// Changes the existing lobbies name.
-        /// </summary>
-        /// <param name="lobbyName">Name to change the lobby to.</param>
-        public async void UpdateLobbyName(string lobbyName)
-        {
-            if (m_ConnectedLobby != null)
+            if (Browser != null && Browser.IsConfigured)
             {
                 try
                 {
-                    UpdateLobbyOptions options = new()
+                    SetStatus("Looking for a table");
+                    foreach (var room in await Browser.ListJoinableRooms())
                     {
-                        Name = lobbyName,
-                        HostId = AuthenticationService.Instance.PlayerId
-                    };
-
-                    await LobbyService.Instance.UpdateLobbyAsync(m_ConnectedLobby.Id, options);
-                    XRINetworkGameManager.ConnectedRoomName.Value = lobbyName;
-                }
-                catch (LobbyServiceException e)
-                {
-                    Utils.Log($"{k_DebugPrepend}{e}");
-                }
-            }
-            else
-            {
-                Utils.Log($"{k_DebugPrepend}Connected Lobby is null");
-            }
-        }
-
-        /// <summary>
-        /// Updates the privacy setting for the current room.
-        /// </summary>
-        /// <param name="privateRoom">Whether or not to make the room private.</param>
-        public async void UpdateRoomPrivacy(bool privateRoom)
-        {
-            if (m_ConnectedLobby != null)
-            {
-                try
-                {
-                    UpdateLobbyOptions options = new()
-                    {
-                        IsPrivate = privateRoom
-                    };
-                    await LobbyService.Instance.UpdateLobbyAsync(m_ConnectedLobby.Id, options);
-                }
-                catch (LobbyServiceException e)
-                {
-                    Utils.Log($"{k_DebugPrepend}{e}");
-                }
-            }
-            else
-            {
-                Utils.Log($"{k_DebugPrepend}Connected Lobby is null");
-            }
-        }
-
-        /// <summary>
-        /// Called when leaving a room.
-        /// If Hosting, this function deletes the lobby for everyone.
-        /// If a client, this function removes the client from the lobby.
-        /// </summary>
-        /// <param name="playerId"></param>
-        /// <returns></returns>
-        public async Task<bool> RemovePlayerFromLobby(string playerId)
-        {
-            // Stop heartbeat if active (only runs on host)
-            if (m_HeartBeatRoutine != null) StopCoroutine(m_HeartBeatRoutine);
-
-            try
-            {
-                if (m_ConnectedLobby != null)
-                {
-                    // Check if Lobby Host is current Player
-                    if (m_ConnectedLobby.HostId == playerId)
-                    {
-                        // Delete Lobby if current owner
-                        Utils.Log($"{k_DebugPrepend}Owner of lobby, shutting down.");
-                        await LobbyService.Instance.DeleteLobbyAsync(m_ConnectedLobby.Id);
-                        m_ConnectedLobby = null;
+                        if (await TryReserve(room, reportFailure: false))
+                            return Connected(ToRoomInfo(room));
                     }
-                    else
-                    {
-                        //Remove from lobby
-                        await RemoveFromLobby(playerId);
-                    }
-                    return true;
-                }
-            }
-            catch (Exception e)
-            {
-                Utils.Log($"{k_DebugPrepend}Error on Lobby Shutdown:\n\n {e}");
-            }
-
-            return false;
-        }
-
-        /// <summary>
-        /// Attempts to remove the current player from the lobby
-        /// </summary>
-        async Task<bool> RemoveFromLobby(string playerId)
-        {
-            // If lobby id exists try to remove player from
-            if (!string.IsNullOrEmpty(m_ConnectedLobby.Id))
-            {
-                try
-                {
-                    await LobbyService.Instance.RemovePlayerAsync(m_ConnectedLobby.Id, playerId);
-                    m_ConnectedLobby = null;
-                    Utils.Log($"{k_DebugPrepend}Successfully removed player from Lobby.");
-                    return true;
                 }
                 catch (Exception e)
                 {
-                    Utils.Log($"{k_DebugPrepend}Failed to remove player from lobby.\n\n{e}");
+                    Utils.Log($"{k_DebugPrepend}Server Browser unavailable, opening a new table.\n{e.Message}", 1);
                 }
             }
 
+            SetStatus("No open table. Opening a new one");
+            return await CreateLobby();
+        }
+
+        /// <summary>
+        /// Joins a listed table, or the table with this room code.
+        /// </summary>
+        public async Task<RoomInfo> JoinLobby(RoomInfo lobby = null, string roomCode = null)
+        {
+            try
+            {
+                if (Browser == null || !Browser.IsConfigured)
+                    return Fail("Room list isn't set up: add the Server Browser URL and Client Token to Assets/Edgegap/Resources/EdgegapSettings.");
+
+                EdgegapRoom room;
+                if (!string.IsNullOrEmpty(roomCode))
+                {
+                    SetStatus($"Finding room {roomCode}");
+                    room = await Browser.FindByCode(roomCode);
+                    if (room == null)
+                        return Fail("Room not found. Please check the code.");
+                }
+                else if (lobby != null)
+                {
+                    room = new EdgegapRoom
+                    {
+                        RequestId = lobby.Id, Name = lobby.Name, RoomCode = lobby.LobbyCode, IsPrivate = lobby.IsPrivate,
+                        Version = lobby.Version, MaxPlayers = lobby.MaxPlayers, Players = lobby.PlayerCount,
+                        JoinableSeats = lobby.AvailableSlots, City = lobby.Region, PublicIp = lobby.Address, Port = lobby.Port,
+                    };
+                }
+                else
+                {
+                    return await QuickJoinLobby();
+                }
+
+                if (room.Version != Application.version)
+                    return Fail($"This table runs version {room.Version}, you have {Application.version}.");
+
+                if (!await TryReserve(room, reportFailure: true))
+                    return null;
+
+                return Connected(ToRoomInfo(room));
+            }
+            catch (Exception e)
+            {
+                Utils.Log($"{k_DebugPrepend}{e}", 1);
+                return Fail("Failed to Join Lobby.");
+            }
+        }
+
+        /// <summary>
+        /// Opens a new table: the Edgegap Matchmaker starts a dedicated server near this player.
+        /// </summary>
+        public Task<RoomInfo> CreateLobby(string roomName = null, bool isPrivate = false, int playerCount = XRINetworkGameManager.maxPlayers)
+        {
+            var result = new TaskCompletionSource<RoomInfo>();
+            if (Matchmaker == null || string.IsNullOrWhiteSpace(Matchmaker.BaseUrl))
+            {
+                result.SetResult(Fail("Matchmaker isn't set up: add its URL and Auth Token to Assets/Edgegap/Resources/EdgegapSettings."));
+                return result.Task;
+            }
+
+            string lobbyName = string.IsNullOrEmpty(roomName) ? $"{XRINetworkGameManager.LocalPlayerName.Value}'s Table" : roomName;
+            SetStatus("Starting a server for your table");
+
+            Matchmaker.FindMatch(
+                EdgegapBootstrap.Settings.NewTableProfile,
+                assignment =>
+                {
+                    Utils.Log($"{k_DebugPrepend}New table '{lobbyName}' on {assignment.PublicIp}:{assignment.Port} ({assignment.RequestId}).");
+                    result.TrySetResult(Connected(new RoomInfo
+                    {
+                        Id = assignment.RequestId,
+                        Name = lobbyName,
+                        IsPrivate = isPrivate,
+                        MaxPlayers = Mathf.Clamp(playerCount, 1, XRINetworkGameManager.maxPlayers),
+                        PlayerCount = 0,
+                        Version = Application.version,
+                        Address = assignment.PublicIp,
+                        Port = assignment.Port,
+                        IsNewTable = true,
+                    }));
+                },
+                reason => result.TrySetResult(Fail(reason)));
+
+            return result.Task;
+        }
+
+        /// <summary>Test and LAN path: join a table server by address, without the Server Browser.</summary>
+        public RoomInfo JoinAddress(string address, ushort port, bool asNewTable, string roomName = null, bool isPrivate = false, int playerCount = XRINetworkGameManager.maxPlayers)
+        {
+            return Connected(new RoomInfo
+            {
+                Id = $"{address}:{port}",
+                Name = string.IsNullOrEmpty(roomName) ? $"{XRINetworkGameManager.LocalPlayerName.Value}'s Table" : roomName,
+                IsPrivate = isPrivate,
+                MaxPlayers = Mathf.Clamp(playerCount, 1, XRINetworkGameManager.maxPlayers),
+                Version = Application.version,
+                Address = address,
+                Port = port,
+                IsNewTable = asNewTable,
+            });
+        }
+
+        /// <summary>
+        /// Asks the table server to rename the table (any seated player may).
+        /// </summary>
+        public void UpdateLobbyName(string lobbyName)
+        {
+            if (m_ConnectedLobby == null || XRINetworkGameManager.Instance == null)
+            {
+                Utils.Log($"{k_DebugPrepend}Not at a table.");
+                return;
+            }
+            XRINetworkGameManager.Instance.RequestRoomSettings(lobbyName, m_ConnectedLobby.IsPrivate);
+        }
+
+        /// <summary>
+        /// Asks the table server to make the table private (hidden from the list, joinable by code) or public.
+        /// </summary>
+        public void UpdateRoomPrivacy(bool privateRoom)
+        {
+            if (m_ConnectedLobby == null || XRINetworkGameManager.Instance == null)
+            {
+                Utils.Log($"{k_DebugPrepend}Not at a table.");
+                return;
+            }
+            XRINetworkGameManager.Instance.RequestRoomSettings(m_ConnectedLobby.Name, privateRoom);
+        }
+
+        /// <summary>
+        /// Called when leaving a table or cancelling. The server frees the seat when the connection closes.
+        /// </summary>
+        public Task<bool> RemovePlayerFromLobby(string playerId)
+        {
+            if (Matchmaker != null && Matchmaker.IsSearching)
+                Matchmaker.CancelMatchmaking();
+
+            bool wasConnected = m_ConnectedLobby != null;
+            m_ConnectedLobby = null;
+            return Task.FromResult(wasConnected);
+        }
+
+        /// <summary>
+        /// Public tables of this build version, for the room list.
+        /// </summary>
+        public static async Task<List<RoomInfo>> GetLobbiesAsync()
+        {
+            var rooms = new List<RoomInfo>();
+            if (Browser == null || !Browser.IsConfigured)
+                return rooms;
+
+            try
+            {
+                foreach (var room in await Browser.ListPublicRooms())
+                    rooms.Add(ToRoomInfo(room));
+            }
+            catch (Exception e)
+            {
+                Utils.Log($"{k_DebugPrepend}Couldn't list tables.\n{e.Message}", 1);
+            }
+            return rooms;
+        }
+
+        /// <summary>True when the table should be hidden from the list (the server filters most of them already).</summary>
+        public static bool CheckForLobbyFilter(RoomInfo lobby) => lobby.IsPrivate;
+
+        /// <summary>True when the table runs another build version.</summary>
+        public static bool CheckForIncompatibilityFilter(RoomInfo lobby) => lobby.Version != Application.version;
+
+        public static bool CanJoinLobby(RoomInfo lobby)
+        {
+            var current = XRINetworkGameManager.Instance.lobbyManager.connectedLobby;
+            return current == null || lobby.Id != current.Id;
+        }
+
+        async Task<bool> TryReserve(EdgegapRoom room, bool reportFailure)
+        {
+            SetStatus($"Reserving a seat at {room.Name}");
+            string error = await Browser.ReserveSeat(room.RequestId, XRINetworkGameManager.AuthenicationId);
+            if (error == null && string.IsNullOrEmpty(room.PublicIp))
+                error = await Browser.ResolveConnection(room);
+            if (error == null)
+                return true;
+
+            Utils.Log($"{k_DebugPrepend}{room.Name}: {error}", 1);
+            if (reportFailure)
+                Fail(error);
             return false;
         }
 
-
-        public static async Task<QueryResponse> GetLobbiesAsync()
+        static RoomInfo ToRoomInfo(EdgegapRoom room) => new RoomInfo
         {
-            // Use these options to apply things like filters, ordering, etc...
-            // Additionally you can add your own filters like below to have more control over the data.
-            QueryLobbiesOptions lobbyOptions = new QueryLobbiesOptions();
-            return await LobbyService.Instance.QueryLobbiesAsync(lobbyOptions);
+            Id = room.RequestId,
+            Name = room.Name,
+            LobbyCode = room.RoomCode,
+            IsPrivate = room.IsPrivate,
+            MaxPlayers = room.MaxPlayers,
+            PlayerCount = room.Players,
+            AvailableSlots = room.JoinableSeats,
+            Region = room.City,
+            Version = room.Version,
+            Address = room.PublicIp,
+            Port = room.Port,
+        };
+
+        RoomInfo Connected(RoomInfo room)
+        {
+            m_ConnectedLobby = room;
+            SetStatus("Connecting to table");
+            return room;
         }
 
-        public static bool CheckForLobbyFilter(Lobby lobby)
+        RoomInfo Fail(string message)
         {
-            // If the lobby is not in the same scene, skip it
-            if (lobby.Data.TryGetValue(k_SceneKeyIdentifier, out DataObject sceneData))
-            {
-                if (sceneData.Value != SceneManager.GetActiveScene().name)
-                {
-                    return true;
-                }
-            }
-
-            if (lobby.Data.TryGetValue(k_EditorKeyIdentifier, out DataObject editorData))
-            {
-                // If the lobby is an editor lobby is set to filter return true
-                if (editorData.Value == "True" & !s_HideEditorInLobbies)
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            Utils.Log($"{k_DebugPrepend}{message}", 1);
+            OnLobbyFailed?.Invoke(message);
+            return null;
         }
 
-        public static bool CheckForIncompatibilityFilter(Lobby lobby)
+        static void SetStatus(string message)
         {
-            if (lobby.Data.TryGetValue(k_BuildIdKeyIdentifier, out DataObject data))
-            {
-                //Filter out lobbies that are on different build versions
-                if (data.Value != Application.version)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        public static bool CanJoinLobby(Lobby lobby)
-        {
-            return (XRINetworkGameManager.Instance.lobbyManager.connectedLobby == null) ||
-            (XRINetworkGameManager.Instance.lobbyManager.connectedLobby != null && lobby.Id != XRINetworkGameManager.Instance.lobbyManager.connectedLobby.Id);
+            m_Status.Value = message;
+            Utils.Log($"{k_DebugPrepend}{message}");
         }
     }
 }

@@ -1,0 +1,6 @@
+<!-- Keep Edgegap SDK data classes intact under IL2CPP managed code stripping (Quest and Android XR builds use IL2CPP).
+     Newtonsoft.Json creates them via reflection, so the linker can't see they're used. -->
+<linker>
+  <assembly fullname="Edgegap.SDK" preserve="all" ignoreIfMissing="1" />
+  <assembly fullname="Edgegap.MRTabletop" preserve="all" ignoreIfMissing="1" />
+</linker>

@@ -1,3 +1,4 @@
+// Modified by Edgegap: the dedicated server takes no seat; spectator seat handled (marked "Edgegap:").
 using System;
 using Unity.Netcode;
 using XRMultiplayer;
@@ -37,7 +38,9 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
 
             UpdateNetworkedSeatsVisuals();
             networkedSeats.OnListChanged += OnOccupiedSeatsChanged;
-            RequestAnySeatFromHost();
+            // Edgegap: the dedicated server is not a player, so it must not take a seat.
+            if (IsClient)
+                RequestAnySeatFromHost();
 
             if (IsServer)
             {
@@ -177,7 +180,9 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
         {
             if (XRINetworkGameManager.Instance.TryGetPlayerByID(playerID, out var player))
             {
-                m_SeatButtons[seatID].AssignPlayerToSeat(player);
+                // Edgegap: -1 is the spectator seat (no seat free), which has no seat button.
+                if (seatID >= 0 && seatID < m_SeatButtons.Length)
+                    m_SeatButtons[seatID].AssignPlayerToSeat(player);
                 if (playerID == NetworkManager.Singleton.LocalClientId)
                 {
                     m_SeatSystem.TeleportToSeat(seatID);

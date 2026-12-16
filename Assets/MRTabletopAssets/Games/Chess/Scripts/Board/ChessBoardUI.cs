@@ -1,3 +1,4 @@
+// Modified by Edgegap: single-player chess check works on a dedicated server (marked "Edgegap:").
 using System;
 using System.Collections;
 using TMPro;
@@ -269,7 +270,9 @@ namespace UnityLabs.Slices.Games.Chess
             m_Board.ClaimBoardStateOwnership();
             m_Board.boardRotation.Value = rotateYAngle;
 
-            if (NetworkManager.Singleton.IsServer && NetworkManager.Singleton.ConnectedClients.Count == 1)
+            // Edgegap: on a dedicated server this runs on a client, which can't read ConnectedClients;
+            // count the players at the table instead (was: IsServer && ConnectedClients.Count == 1).
+            if (FindObjectsByType<XRMultiplayer.XRINetworkPlayer>(FindObjectsSortMode.None).Length == 1)
             {
 
                 Debug.Log("Starting game with one player. Starting Human vs AI.");

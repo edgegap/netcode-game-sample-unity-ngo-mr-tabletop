@@ -1,3 +1,4 @@
+// Modified by Edgegap: XR Origin looked up again when missing (marked "Edgegap:").
 using Unity.XR.CoreUtils;
 using UnityEngine.Events;
 
@@ -39,6 +40,15 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
             int prevSeat = TableTop.k_CurrentSeat;
             TableTop.k_CurrentSeat = seatNum;
 
+            // Edgegap: the XR Origin may not exist yet at Awake (or at all on a desktop test client).
+            if (m_XROrigin == null)
+                FindReferences();
+            if (m_XROrigin == null)
+            {
+                m_OnSeatChanged.Invoke(seatNum);
+                return;
+            }
+
             float currentAngle = GetRotationAngleBasedOnSeatNum(prevSeat);
             float newAngle = GetRotationAngleBasedOnSeatNum(seatNum);
             float rotationAmount = newAngle - currentAngle;
@@ -68,6 +78,10 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
 
         public void ResetSeatRotation()
         {
+            if (m_XROrigin == null)
+                FindReferences();
+            if (m_XROrigin == null)
+                return;
             Vector3 headForward = new Vector3(m_XROrigin.transform.forward.x, 0, m_XROrigin.transform.forward.z);
             Vector3 seatForward = new Vector3(m_TableTop.GetSeat(TableTop.k_CurrentSeat).forward.x, 0, m_TableTop.GetSeat(TableTop.k_CurrentSeat).forward.z);
             float angle = Vector3.SignedAngle(headForward, seatForward, Vector3.up);

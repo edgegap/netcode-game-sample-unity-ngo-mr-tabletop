@@ -1,5 +1,6 @@
+// Modified by Edgegap: lists Edgegap Server Browser tables (RoomInfo) instead of Unity Lobby lobbies.
 using TMPro;
-using Unity.Services.Lobbies.Models;
+using XRMultiplayer;
 using UnityEngine.UI;
 
 namespace UnityEngine.XR.Templates.MRTTabletopAssets
@@ -14,7 +15,7 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
         [SerializeField] GameObject m_JoinImage;
 
         LobbyUI m_LobbyListUI;
-        Lobby m_Lobby;
+        RoomInfo m_Lobby;
 
         bool m_NonJoinable = false;
 
@@ -23,20 +24,22 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
             ToggleHover(false);
         }
 
-        public void CreateLobbyUI(Lobby lobby, LobbyUI lobbyListUI)
+        public void CreateLobbyUI(RoomInfo lobby, LobbyUI lobbyListUI)
         {
             m_NonJoinable = false;
             m_Lobby = lobby;
             m_LobbyListUI = lobbyListUI;
             m_JoinButton.onClick.AddListener(JoinRoom);
             m_RoomNameText.text = lobby.Name;
-            m_PlayerCountText.text = $"{lobby.Players.Count}/{lobby.MaxPlayers}";
-            m_JoinButton.interactable = m_Lobby.AvailableSlots <= 0;
+            m_PlayerCountText.text = $"{lobby.PlayerCount}/{lobby.MaxPlayers}";
+            m_JoinButton.interactable = m_Lobby.AvailableSlots > 0; // Edgegap: was "<= 0"
+            if (!string.IsNullOrEmpty(lobby.Region))
+                m_RoomNameText.text = $"{lobby.Name} <size=70%>({lobby.Region})</size>";
             m_FullImage.SetActive(false);
             m_JoinImage.SetActive(false);
         }
 
-        public void CreateNonJoinableLobbyUI(Lobby lobby, LobbyUI lobbyListUI, string statusText)
+        public void CreateNonJoinableLobbyUI(RoomInfo lobby, LobbyUI lobbyListUI, string statusText)
         {
             m_NonJoinable = true;
             m_JoinButton.interactable = false;

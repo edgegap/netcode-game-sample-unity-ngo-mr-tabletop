@@ -1,3 +1,4 @@
+// Modified by Edgegap: name tags skip players without a head (marked "Edgegap:").
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -79,6 +80,9 @@ namespace XRMultiplayer
         {
             foreach (var kvp in playerDictionary)
             {
+                // Edgegap: skip players without a head yet (always the case on the dedicated server).
+                if (kvp.Key == null || kvp.Value == null || kvp.Value.head == null)
+                    continue;
                 kvp.Key.transform.position = kvp.Value.head.position + Vector3.up * m_nameTagOffsetHeight;
                 kvp.Key.UpdateVoice(kvp.Value.playerVoiceAmp);
             }

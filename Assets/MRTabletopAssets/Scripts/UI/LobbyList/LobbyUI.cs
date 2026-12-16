@@ -1,9 +1,9 @@
+// Modified by Edgegap: room list from the Edgegap Server Browser (RoomInfo) instead of Unity Lobby.
 using System.Collections;
-using Unity.Services.Lobbies.Models;
+using System.Collections.Generic;
 using XRMultiplayer;
 using UnityEngine.UI;
 using TMPro;
-using Unity.Services.Vivox;
 
 namespace UnityEngine.XR.Templates.MRTTabletopAssets
 {
@@ -149,7 +149,7 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
             m_ConnectionSuccessText.text = $"Joining Room: {roomCode.ToUpper()}";
         }
 
-        public void JoinLobby(Lobby lobby)
+        public void JoinLobby(RoomInfo lobby)
         {
             ToggleConnectionSubPanel(3);
             XRINetworkGameManager.Connected.Subscribe(OnConnected);
@@ -274,16 +274,16 @@ namespace UnityEngine.XR.Templates.MRTTabletopAssets
             if (m_CooldownFillRoutine != null) StopCoroutine(m_CooldownFillRoutine);
             m_CooldownFillRoutine = StartCoroutine(UpdateButtonCooldown());
 
-            QueryResponse lobbies = await LobbyManager.GetLobbiesAsync();
+            List<RoomInfo> lobbies = await LobbyManager.GetLobbiesAsync();
 
             foreach (Transform t in m_LobbyListParent)
             {
                 Destroy(t.gameObject);
             }
 
-            if (lobbies.Results != null || lobbies.Results.Count > 0)
+            if (lobbies != null && lobbies.Count > 0)
             {
-                foreach (var lobby in lobbies.Results)
+                foreach (var lobby in lobbies)
                 {
                     if (LobbyManager.CheckForLobbyFilter(lobby))
                     {

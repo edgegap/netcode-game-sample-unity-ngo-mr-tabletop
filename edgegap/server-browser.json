@@ -1,0 +1,25 @@
+{
+  "name": "mr-tabletop",
+  "description": "MR Multiplayer Tabletop on Edgegap: room list, room codes",
+  "tier": "free",
+  "location": null,
+  "service_version": "1.3.1",
+  "config": {
+    "server_instances": {
+      "expiration_period": "1m",
+      "indices": {
+        "name": "string",
+        "room_code": "string",
+        "is_private": "bool",
+        "version": "string"
+      }
+    },
+    "server_instance_slots": { "indices": {} },
+    "seat_reservations": { "expiration_period": "30s" },
+    "scaling_policies": {
+      "monitoring_interval": "10s",
+      "deployment_registration_period": "1m"
+    },
+    "rate_limits": { "per_client_ip": 5 }
+  }
+}

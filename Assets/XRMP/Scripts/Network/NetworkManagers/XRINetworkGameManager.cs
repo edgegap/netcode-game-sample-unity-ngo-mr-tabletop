@@ -1,12 +1,17 @@
+// Modified by Edgegap: tables run on Edgegap dedicated servers instead of a player host over Unity Relay.
+// The server build starts the NGO server, approves players from their connection payload, owns the room
+// settings (name, code, privacy, player limit) and publishes them in the Edgegap Server Browser.
+// Clients connect straight to the table's server. Changes are marked "Edgegap:".
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Threading.Tasks;
+using Edgegap.MRTabletop;
+using Unity.Collections;
 using Unity.Netcode;
-using Unity.Services.Lobbies.Models;
+using Unity.Netcode.Transports.UTP;
 using Unity.XR.CoreUtils.Bindings.Variables;
 using UnityEngine;
-using Unity.Services.Lobbies;
-using UnityEditor;
 
 namespace XRMultiplayer
 {
@@ -204,15 +209,9 @@ namespace XRMultiplayer
                 return;
             }
 
-#if UNITY_EDITOR
-            if(!CloudProjectSettings.projectBound)
-            {
-                Utils.Log($"{k_DebugPrepend}Project has not been linked to Unity Cloud." +
-                               "\nThe VR Multiplayer Template utilizes Unity Gaming Services and must be linked to Unity Cloud." +
-                               "\nGo to <b>Settings -> Project Settings -> Services</b> and link your project.", 2);
+            // Edgegap: no Unity Cloud link needed. The dedicated server has no player, so it skips sign-in.
+            if (EdgegapBootstrap.IsServerBuild)
                 return;
-            }
-#endif
 
             // Initialize bindable variables.
             m_Connected.Value = false;
@@ -239,6 +238,15 @@ namespace XRMultiplayer
         /// </summary>
         protected virtual void Start()
         {
+            // Edgegap: the server checks every player's connection payload (room settings, player limit).
+            NetworkManager.Singleton.NetworkConfig.ConnectionApproval = true;
+
+            if (EdgegapBootstrap.IsServerBuild)
+            {
+                StartDedicatedServer();
+                return;
+            }
+
             NetworkManager.Singleton.OnClientStopped += OnLocalClientStopped;
         }
 
@@ -271,7 +279,7 @@ namespace XRMultiplayer
                 NetworkManager.Singleton.OnClientStopped -= OnLocalClientStopped;
             }
 
-            // Shutdown lobby if owner, remove from lobby if not owner.
+            // Edgegap: nothing to delete, the server frees the seat when the connection closes.
             await m_LobbyManager.RemovePlayerFromLobby(AuthenicationId);
         }
 
@@ -302,9 +310,18 @@ namespace XRMultiplayer
         /// </param>
         protected virtual void OnLocalClientStopped(bool id)
         {
+            bool wasConnected = m_Connected.Value;
             m_Connected.Value = false;
             m_CurrentPlayerIDs.Clear();
             PlayerHudNotification.Instance.ShowText($"<b>Status:</b> Disconnected");
+
+            // Edgegap: the table server says why it refused or closed the connection (table full, ...).
+            string reason = NetworkManager.Singleton != null ? NetworkManager.Singleton.DisconnectReason : null;
+            if (!string.IsNullOrEmpty(reason))
+                connectionFailedAction?.Invoke(reason);
+            else if (!wasConnected && !m_IsShuttingDown)
+                connectionFailedAction?.Invoke("Couldn't reach the table server. Please try again.");
+            m_LobbyManager.connectedLobby = null;
             // Check if authenticated on disconnect.
             if (IsAuthenticated())
             {
@@ -480,12 +497,23 @@ namespace XRMultiplayer
         /// Called when trying to join a specific Lobby.
         /// </summary>
         /// <param name="lobby">Lobby to join.</param>
-        public virtual async void JoinLobbySpecific(Lobby lobby)
+        public virtual async void JoinLobbySpecific(RoomInfo lobby)
         {
             Utils.Log($"{k_DebugPrepend}Joining specific Lobby: {lobby.Name}.");
             if (await AbleToConnect())
             {
                 ConnectToLobby(await m_LobbyManager.JoinLobby(lobby: lobby));
+            }
+        }
+
+        /// <summary>
+        /// Edgegap: join a table that is already resolved (direct address in tests and on a LAN).
+        /// </summary>
+        public virtual async void JoinLobbyDirect(RoomInfo room)
+        {
+            if (await AbleToConnect())
+            {
+                ConnectToLobby(room);
             }
         }
 
@@ -540,7 +568,7 @@ namespace XRMultiplayer
         /// Connect to a lobby.
         /// </summary>
         /// <param name="lobby">Lobby to connect to.</param>
-        protected virtual void ConnectToLobby(Lobby lobby)
+        protected virtual void ConnectToLobby(RoomInfo lobby)
         {
             // Send failure message if we can't connect.
             if (lobby == null || !ConnectedToLobby())
@@ -556,107 +584,43 @@ namespace XRMultiplayer
         /// <returns>Whether or not we connected to a lobby and / or networked game.</returns>
         protected virtual bool ConnectedToLobby()
         {
-            bool connected;
+            // Edgegap: connect straight to the table's dedicated server. Nobody hosts.
+            RoomInfo room = m_LobbyManager.connectedLobby;
+            ConnectedRoomRegion = room.Region;
+            ConnectedRoomCode = room.LobbyCode;
+            ConnectedRoomName.Value = room.Name;
+
+            bool connected = true;
             if (autoConnectOnLobbyJoin)
             {
-                ConnectedRoomRegion = m_LobbyManager.connectedLobby.Data[LobbyManager.k_RegionKeyIdentifier].Value;
-                ConnectedRoomCode = m_LobbyManager.connectedLobby.LobbyCode;
-                ConnectedRoomName.Value = m_LobbyManager.connectedLobby.Name;
-
-                if (m_LobbyManager.connectedLobby.HostId == AuthenicationId)
+                var transport = (UnityTransport)NetworkManager.Singleton.NetworkConfig.NetworkTransport;
+                transport.SetConnectionData(room.Address, room.Port);
+                NetworkManager.Singleton.NetworkConfig.ConnectionData = Encoding.UTF8.GetBytes(JsonUtility.ToJson(new ConnectionPayload
                 {
-                    connected = NetworkManager.Singleton.StartHost();
-                }
-                else
-                {
-                    connected = NetworkManager.Singleton.StartClient();
-                }
-            }
-            else
-            {
-                connected = true;
-                //Players are connected to the lobby, but have not started a Networked Game session.
+                    playerId = AuthenicationId,
+                    playerName = LocalPlayerName.Value,
+                    newTable = room.IsNewTable,
+                    roomName = room.Name,
+                    isPrivate = room.IsPrivate,
+                    maxPlayers = room.MaxPlayers,
+                    version = Application.version,
+                }));
+                connected = NetworkManager.Singleton.StartClient();
             }
 
             if (connected)
             {
-                Utils.Log($"{k_DebugPrepend}Connected to game session. Lobby: {m_LobbyManager.connectedLobby.Name}.");
+                Utils.Log($"{k_DebugPrepend}Connecting to table {room.Name} at {room.Address}:{room.Port}.");
                 m_ConnectionState.Value = ConnectionState.Connected;
-                SubscribeToLobbyEvents();
             }
             else
             {
-                Utils.Log($"{k_DebugPrepend}Failed to connect to lobby {m_LobbyManager.connectedLobby.Name}.");
-                m_LobbyManager.OnLobbyFailed?.Invoke($"Failed to connect to lobby {m_LobbyManager.connectedLobby.Name}.");
+                Utils.Log($"{k_DebugPrepend}Failed to connect to table {room.Name}.");
+                m_LobbyManager.OnLobbyFailed?.Invoke($"Failed to connect to table {room.Name}.");
             }
 
             return connected;
-
         }
-
-        /// <summary>
-        /// Subscribe to lobby update events. This needed to be informed of Lobby changes (name, privacy, etc...).
-        /// </summary>
-        /// <remarks>See <see cref="OnLobbyChanged(ILobbyChanges)"/>.</remarks>
-        protected virtual async void SubscribeToLobbyEvents()
-        {
-            var callbacks = new LobbyEventCallbacks();
-            callbacks.LobbyChanged += OnLobbyChanged;
-            callbacks.LobbyEventConnectionStateChanged += OnLobbyEventConnectionStateChanged;
-            try
-            {
-                await LobbyService.Instance.SubscribeToLobbyEventsAsync(m_LobbyManager.connectedLobby.Id, callbacks);
-            }
-            catch (LobbyServiceException ex)
-            {
-                switch (ex.Reason)
-                {
-                    case LobbyExceptionReason.AlreadySubscribedToLobby: Utils.Log($"{k_DebugPrepend}Already subscribed to lobby[{m_LobbyManager.connectedLobby.Id}]. We did not need to try and subscribe again. Exception Message: {ex.Message}", 1); break;
-                    case LobbyExceptionReason.SubscriptionToLobbyLostWhileBusy: Utils.Log($"{k_DebugPrepend}Subscription to lobby events was lost while it was busy trying to subscribe. Exception Message: {ex.Message}", 2); throw;
-                    case LobbyExceptionReason.LobbyEventServiceConnectionError: Utils.Log($"{k_DebugPrepend}Failed to connect to lobby events. Exception Message: {ex.Message}", 2); throw;
-                    default: throw;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Callabacks for anytime the lobby event connection state has changed.
-        /// </summary>
-        /// <param name="state"></param>
-        private void OnLobbyEventConnectionStateChanged(LobbyEventConnectionState state)
-        {
-            switch (state)
-            {
-                case LobbyEventConnectionState.Unsubscribed: Utils.Log($"{k_DebugPrepend}Lobby event now Unsubscribed"); break;
-                case LobbyEventConnectionState.Subscribing: Utils.Log($"{k_DebugPrepend}Attempting to subscribe to lobby events"); break;
-                case LobbyEventConnectionState.Subscribed: Utils.Log($"{k_DebugPrepend}Subscribing to lobby events now"); break;
-                case LobbyEventConnectionState.Unsynced:
-                    m_LobbyManager.ReconnectToLobby();
-                    Utils.Log($"{k_DebugPrepend}Lobby Events now unsynced.\n\n{state}", 1);
-                    break;
-                case LobbyEventConnectionState.Error: Utils.Log($"{k_DebugPrepend}Lobby event error.\n\n{state}", 2); break;
-            }
-        }
-
-        /// <summary>
-        /// Callback for anytime a lobby is updated via <see cref="LobbyService.Instance.SubscribeToLobbyEventsAsync"/>.
-        /// </summary>
-        /// <param name="changes"></param>
-        protected virtual void OnLobbyChanged(ILobbyChanges changes)
-        {
-            // Check for lobby deletion.
-            if (!changes.LobbyDeleted)
-            {
-                changes.ApplyToLobby(m_LobbyManager.connectedLobby);
-
-                // Update values based on lobby changes.
-                if (changes.Name.Changed)
-                {
-                    ConnectedRoomName.Value = m_LobbyManager.connectedLobby.Name;
-                }
-            }
-        }
-
 
         /// <summary>
         /// Generic failure message.
@@ -712,5 +676,203 @@ namespace XRMultiplayer
             Utils.Log($"{k_DebugPrepend}Disconnected from Game.");
             return fullyDisconnected;
         }
+
+        // ---------------------------------------------------------------------------------------------------
+        // Edgegap: dedicated server and room settings.
+        // ---------------------------------------------------------------------------------------------------
+
+        /// <summary>What a client sends the table server when it connects (NetworkConfig.ConnectionData).</summary>
+        [Serializable]
+        public class ConnectionPayload
+        {
+            public string playerId;
+            public string playerName;
+            /// <summary>True for the player who opened the table: the server takes the room settings below.</summary>
+            public bool newTable;
+            public string roomName;
+            public bool isPrivate;
+            public int maxPlayers;
+            public string version;
+        }
+
+        const string k_RoomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+        // Room settings live on the server and replicate to every client at the table.
+        readonly NetworkVariable<FixedString128Bytes> m_RoomName = new();
+        readonly NetworkVariable<FixedString32Bytes> m_RoomCode = new();
+        readonly NetworkVariable<bool> m_RoomPrivate = new();
+        readonly NetworkVariable<int> m_RoomMaxPlayers = new(maxPlayers);
+
+        // Server only: who is at the table.
+        readonly Dictionary<ulong, string> m_PlayerIdsByClient = new();
+        bool m_RoomConfigured;
+
+        public override void OnNetworkSpawn()
+        {
+            base.OnNetworkSpawn();
+            if (IsServer)
+                return;
+
+            m_RoomName.OnValueChanged += (_, _) => ApplyRoomSettings();
+            m_RoomCode.OnValueChanged += (_, _) => ApplyRoomSettings();
+            m_RoomPrivate.OnValueChanged += (_, _) => ApplyRoomSettings();
+            m_RoomMaxPlayers.OnValueChanged += (_, _) => ApplyRoomSettings();
+            ApplyRoomSettings();
+        }
+
+        /// <summary>Client: copy the server's room settings into the template's bindings and UI.</summary>
+        void ApplyRoomSettings()
+        {
+            if (!m_RoomConfigured && m_RoomCode.Value.IsEmpty)
+                return;
+
+            ConnectedRoomCode = m_RoomCode.Value.ToString();
+            var room = m_LobbyManager.connectedLobby;
+            if (room != null)
+            {
+                room.Name = m_RoomName.Value.ToString();
+                room.LobbyCode = ConnectedRoomCode;
+                room.IsPrivate = m_RoomPrivate.Value;
+                room.MaxPlayers = m_RoomMaxPlayers.Value;
+                room.IsNewTable = false;
+            }
+
+            // Set twice so the UI refreshes the room code even when the name didn't change.
+            ConnectedRoomName.Value = "";
+            ConnectedRoomName.Value = m_RoomName.Value.ToString();
+        }
+
+        /// <summary>Ask the table server to rename the table or change its privacy. Any player at the table may.</summary>
+        public void RequestRoomSettings(string roomName, bool isPrivate)
+        {
+            if (!IsSpawned)
+                return;
+            RoomSettingsServerRpc(new FixedString128Bytes(Truncate(roomName, 60)), isPrivate);
+        }
+
+        [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+        void RoomSettingsServerRpc(FixedString128Bytes roomName, bool isPrivate)
+        {
+            string name = roomName.ToString().Trim();
+            if (!string.IsNullOrEmpty(name))
+                m_RoomName.Value = roomName;
+            m_RoomPrivate.Value = isPrivate;
+            PublishRoom();
+        }
+
+        void StartDedicatedServer()
+        {
+            Application.targetFrameRate = 60;
+
+            var nm = NetworkManager.Singleton;
+            var transport = (UnityTransport)nm.NetworkConfig.NetworkTransport;
+            ushort port = EdgegapBootstrap.ServerListenPort();
+            transport.SetConnectionData("0.0.0.0", port, "0.0.0.0");
+
+            nm.ConnectionApprovalCallback = ApproveConnection;
+            nm.OnClientConnectedCallback += OnServerClientConnected;
+            nm.OnClientDisconnectCallback += OnServerClientDisconnected;
+
+            if (nm.StartServer())
+                Debug.Log($"Edgegap Server | Starting server on 0.0.0.0:{port}.");
+            else
+                Debug.LogError($"Edgegap Server | Couldn't start the server on port {port}.");
+        }
+
+        void ApproveConnection(NetworkManager.ConnectionApprovalRequest request, NetworkManager.ConnectionApprovalResponse response)
+        {
+            ConnectionPayload payload = null;
+            try
+            {
+                payload = JsonUtility.FromJson<ConnectionPayload>(Encoding.UTF8.GetString(request.Payload));
+            }
+            catch (Exception)
+            {
+                // handled below
+            }
+
+            response.CreatePlayerObject = true;
+            response.Approved = false;
+
+            if (payload == null || string.IsNullOrEmpty(payload.playerId))
+            {
+                response.Reason = "Invalid connection request.";
+                return;
+            }
+
+            if (payload.version != Application.version)
+            {
+                response.Reason = $"This table runs version {Application.version}, you have {payload.version}.";
+                return;
+            }
+
+            // The first player sets the table up: the creator's settings, or defaults for direct test connections.
+            if (!m_RoomConfigured)
+            {
+                m_RoomConfigured = true;
+                string name = string.IsNullOrWhiteSpace(payload.roomName) ? $"{payload.playerName}'s Table" : payload.roomName;
+                m_RoomName.Value = new FixedString128Bytes(Truncate(name, 60));
+                m_RoomCode.Value = new FixedString32Bytes(NewRoomCode());
+                m_RoomPrivate.Value = payload.newTable && payload.isPrivate;
+                m_RoomMaxPlayers.Value = Mathf.Clamp(payload.maxPlayers > 0 ? payload.maxPlayers : maxPlayers, 1, maxPlayers);
+                Debug.Log($"Edgegap Server | Table '{m_RoomName.Value}' code {m_RoomCode.Value}, "
+                    + $"private: {m_RoomPrivate.Value}, up to {m_RoomMaxPlayers.Value} players.");
+            }
+
+            if (m_PlayerIdsByClient.Count >= m_RoomMaxPlayers.Value)
+            {
+                response.Reason = "This table is full.";
+                return;
+            }
+
+            if (m_PlayerIdsByClient.ContainsValue(payload.playerId))
+            {
+                response.Reason = "You're already at this table.";
+                return;
+            }
+
+            m_PlayerIdsByClient[request.ClientNetworkId] = payload.playerId;
+            response.Approved = true;
+        }
+
+        void OnServerClientConnected(ulong clientId)
+        {
+            if (!m_PlayerIdsByClient.TryGetValue(clientId, out string playerId))
+                return;
+
+            EdgegapBootstrap.RoomServer?.PlayerJoined(playerId);
+            PublishRoom();
+            Debug.Log($"Edgegap Server | {playerId} joined ({m_PlayerIdsByClient.Count}/{m_RoomMaxPlayers.Value}).");
+        }
+
+        void OnServerClientDisconnected(ulong clientId)
+        {
+            if (!m_PlayerIdsByClient.Remove(clientId, out string playerId))
+                return;
+
+            EdgegapBootstrap.RoomServer?.PlayerLeft();
+            Debug.Log($"Edgegap Server | {playerId} left ({m_PlayerIdsByClient.Count}/{m_RoomMaxPlayers.Value}).");
+        }
+
+        /// <summary>Server: list (or update) the table in the Edgegap Server Browser.</summary>
+        void PublishRoom()
+        {
+            if (!m_RoomConfigured)
+                return;
+            EdgegapBootstrap.RoomServer?.SetRoom(
+                m_RoomName.Value.ToString(), m_RoomCode.Value.ToString(), m_RoomPrivate.Value, m_RoomMaxPlayers.Value);
+        }
+
+        static string NewRoomCode()
+        {
+            var random = new System.Random();
+            var code = new char[5];
+            for (int i = 0; i < code.Length; i++)
+                code[i] = k_RoomCodeAlphabet[random.Next(k_RoomCodeAlphabet.Length)];
+            return new string(code);
+        }
+
+        static string Truncate(string value, int max) =>
+            string.IsNullOrEmpty(value) || value.Length <= max ? value ?? "" : value.Substring(0, max);
     }
 }
