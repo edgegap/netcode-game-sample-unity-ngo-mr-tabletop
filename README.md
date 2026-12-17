@@ -19,39 +19,51 @@ What changed from the template, file by file: [CHANGES.md](CHANGES.md).
 
 ## Run it on Edgegap
 
-### 1. Server Browser
+### Set up with the API
 
-In the Edgegap dashboard, create a **Server Browser** with [`edgegap/server-browser.json`](edgegap/server-browser.json) and start it. Keep its **URL**, **Server Token** and **Client Token**.
+Build the server once (**Tools > Edgegap Server Hosting > Build**, or the command line below), then one script does the rest with [API v3](https://docs.edgegap.com): registry, short-lived push credentials, image, app, Server Browser, app version (with the Server Browser URL and server token), and Matchmaker.
 
-### 2. Server build and app version
+```powershell
+& "C:\Program Files\Unity\Hub\Editor\6000.3.11f1\Editor\Unity.exe" -batchmode -nographics -quit -projectPath . -buildTarget Linux64 -standaloneBuildSubtarget Server -executeMethod EdgegapPluginBuild.BuildServer
+$env:EDGEGAP_API_TOKEN = "token <your API token>"   # dashboard > Account > API tokens
+.\scripts\edgegap-setup.ps1
+```
 
-1. Open the project. In **Tools > Edgegap Server Hosting**, sign in and create an application.
-2. Build and upload the server from that window, or from the command line:
+On macOS or Linux, run `./scripts/edgegap-setup.sh`. The scripts run `scripts/edgegap-setup.mjs` (Node.js 22 and Docker). The build turns the Standalone XR loaders off for its duration and restores them afterwards.
 
-   ```powershell
-   & "C:\Program Files\Unity\Hub\Editor\6000.3.11f1\Editor\Unity.exe" -batchmode -nographics -quit -projectPath . -buildTarget Linux64 -standaloneBuildSubtarget Server -executeMethod EdgegapPluginBuild.BuildServer
-   ```
+The script reuses what already exists (use `--name` for another instance name, `--delete` to remove both instances) and prints the **Matchmaker URL and token** and the **Server Browser URL and client token** at the end, without writing them to any file. Free tier: `"tier": "free"`, 3 matchmakers and 3 server browsers per organization.
 
-   The build turns the Standalone XR loaders off for its duration and restores them afterwards.
-3. In the app version, keep port **7777 UDP** named `gameport`, set **Restart policy** to **Never**, and add two variables:
+The same steps with the API directly (`-H "authorization: $EDGEGAP_API_TOKEN"`):
 
-   | Variable | Value |
-   |---|---|
-   | `SB_BASE_URL` | Server Browser URL |
-   | `SB_SERVER_TOKEN` | Server Browser Server Token (mark it secret) |
+```bash
+# registry and short-lived push credentials (use "secret" as the password, then delete the credential)
+curl -X POST https://api.edgegap.com/v3/container-registry
+curl -X POST https://api.edgegap.com/v3/container-registry/short-lived-credentials -H "content-type: application/json" -d '{"label":"setup"}'
+docker build --platform linux/amd64 -t registry.edgegap.com/<project>/mr-tabletop:<tag> -f <plugin Editor/Dockerfile> .
+docker login registry.edgegap.com --username <username> --password-stdin   # then: docker push ...
+curl -X DELETE https://api.edgegap.com/v3/container-registry/short-lived-credentials/<id>
 
-### 3. Matchmaker
+# app and version (port 7777 UDP "gameport", restart policy never, envs SB_BASE_URL and SB_SERVER_TOKEN)
+curl -X POST https://api.edgegap.com/v1/app -H "content-type: application/json" -d '{"name":"mr-tabletop","is_active":true}'
+curl -X POST https://api.edgegap.com/v1/app/mr-tabletop/version -H "content-type: application/json" -d @version.json
 
-Put your application name and version in [`edgegap/matchmaker-config.json`](edgegap/matchmaker-config.json), then create and start a **Matchmaker** with it in the dashboard. Keep its **URL** and **Auth Token**.
+# Server Browser (edgegap/server-browser.json) and Matchmaker (edgegap/matchmaker-config.json)
+curl -X POST https://api.edgegap.com/v3/managed-services/server-browser/instances -H "content-type: application/json" -d '{"name":"mr-tabletop","tier":"free","location":null,"service_version":"1.3.1","config":{...}}'
+curl -X POST https://api.edgegap.com/v3/managed-services/matchmaking/instances -H "content-type: application/json" -d '{"name":"mr-tabletop","tier":"free","location":null,"service_version":"3.3.3","config":{...}}'
+curl -X POST https://api.edgegap.com/v3/managed-services/<matchmaking|server-browser>/instances/<id>/start
+curl https://api.edgegap.com/v3/managed-services/<matchmaking|server-browser>/instances/<id>/access   # URL + tokens
+```
 
-### 4. Client settings
+Prefer the dashboard? Create the app version, Server Browser ([`edgegap/server-browser.json`](edgegap/server-browser.json)) and Matchmaker ([`edgegap/matchmaker-config.json`](edgegap/matchmaker-config.json)) there and copy the URLs and tokens.
+
+### Client settings
 
 Fill in `Assets/Edgegap/Resources/EdgegapSettings.asset`:
 
 | Field | Value |
 |---|---|
-| Matchmaker Url, Matchmaker Auth Token | from step 3 |
-| Server Browser Url, Server Browser Client Token | from step 1 |
+| Matchmaker Url, Matchmaker Auth Token | printed by the script |
+| Server Browser Url, Server Browser Client Token | printed by the script |
 
 Build for Android (Quest) as usual. Desktop builds can also take them as launch arguments: `-edgegapMatchmakerUrl`, `-edgegapAuthToken`, `-edgegapServerBrowserUrl`, `-edgegapServerBrowserToken`.
 
